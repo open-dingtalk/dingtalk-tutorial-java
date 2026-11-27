@@ -152,7 +152,7 @@ SUCCESS 响应可带 `robot_name`（snake_case）：已发布的、实际生效�
 
 网络操作在 daemon worker 中执行，主调用通过有界 Future 等待、线程 interrupt 与 `disconnect()` 尝试中止。connect/read timeout 不超过单请求剩余预算，Future 等待也覆盖 DNS、TLS、写入和持续滴流等 socket timeout 不完整覆盖的阶段。`disconnect()` 放在独立 daemon 清理线程中，避免它争抢 JDK I/O 锁阻塞调用方返回。
 
-**不能承诺所有 JDK/操作系统都立即结束底层网络活动。** DNS、TLS、socket 写入、平台连接实现或 disconnect 可能不及时响应中断，daemon worker/清理线程可能短暂甚至长期滞留，已发请求也可能继续在服务端生效；此时主调用仍可返回取消/超时，但不等价于底层请求被撤销。没有真实生产联调或真实网络取消测试，本次仅以可阻塞、忽略中断的假连接验证控制逻辑。不要在网络严重异常时无限创建会话，应由上层限制调用并发。
+**不能承诺所有 JDK/操作系统都立即结束底层网络活动。** DNS、TLS、socket 写入、平台连接实现或 disconnect 可能不及时响应中断，daemon worker/清理线程可能短暂甚至长期滞留，已发请求也可能继续在服务端生效；此时主调用仍可返回取消/超时，但不等价于底层请求被撤销。中断在途请求这条路径只用可阻塞、忽略中断的假连接验证过控制逻辑，没有在真实网络上测过（2026-11-27 的线上冒烟只覆盖了请求返回之后的取消）。不要在网络严重异常时无限创建会话，应由上层限制调用并发。
 
 ## 安全错误与可测试接口
 
@@ -161,3 +161,9 @@ SUCCESS 响应可带 `robot_name`（snake_case）：已发布的、实际生效�
 完整错误分类：INVALID_OPTIONS、ABORTED、TIMEOUT、REQUEST_TIMEOUT、INIT_OUTCOME_UNKNOWN、BEGIN_OUTCOME_UNKNOWN、TRANSPORT_ERROR、HTTP_ERROR、API_ERROR、PROTOCOL_ERROR、CALLBACK_ERROR、REGISTRATION_FAILED、SESSION_EXPIRED。
 
 通过 `RegistrationClient(Transport, Clock, Waiter)` 注入离线环境。transport 应只执行一次请求，且必须遵守 `CallContext.check()` / `deadlineMillis` / `remainingMillis()` 约定，不能重试或重定向；waiter 同样必须遵守取消和截止时间。客户端不替强制阻塞且不合作的自定义 transport/waiter 开启额外抢占线程。测试覆盖参数与两种模式、所有状态和终态、重复及回退切换、回调错误/预算、nonce/device TTL、总超时/请求超时/取消、协议错误/errcode=false、无重试、凭据与错误脱敏、原生连接禁重定向/响应体上限和阻塞 I/O 控制，以及机器人名称：`settings` JSON 字符串的线上字节与往返（引号、反斜杠、换行、emoji、`<>&`）、64/65 个 code unit 与 32/33 个 emoji 的长度边界、空值不发送、`robot_name` 的缺失/null/空白/类型错误、非 SUCCESS 响应中忽略、名称不进入 `toString()` 或错误，CLI `--robot-name` 的解析与 mock 输出；欢迎语：顶层 `welcome_message` 的线上字节与往返、与 `robotName` 同时提供互不干扰、不进 `settings`、499/500 个码点与 499/500 个 emoji（998/1000 个 UTF-16 单元）的长度边界、空值不发送、begin 报 errcode 时仍为 API_ERROR 且不重试、文案不进 `toString()` 或错误；`fetchRobotName`：恰好一次 poll 且请求体只有 device code、没有 init/begin/等待/重试、返回当前名称且丢弃重复凭据、名称缺失/null/空白为 null、非字符串为 PROTOCOL_ERROR、FAIL/EXPIRED 为 SESSION_EXPIRED、中间态与未知状态为 PROTOCOL_ERROR、HTTP/errcode/JSON 校验与 poll 阶段一致、网络失败/请求超时/取消的分类、参数与预取消零请求、`deviceCode` 进入结果但被 `toString()` 脱敏；CLI `--welcome-message` 的解析、`--run` 提示与 mock 输出（含改名后的名称，且不含任何密钥或 device code）。
+
+## 验证范围
+
+- **离线**：自动化测试与 `--mock` 全部通过，不访问真实接口。
+- **线上冒烟（2026-11-27，未扫码）**：直接调用本实现，用真实网络走通了 init、带机器人名称与欢迎语的 begin、首次 poll 返回 `WAITING`，随后取消；没有创建应用，也没有发送欢迎语。线上返回的验证链接为 HTTPS，域名 `open-dev.dingtalk.com`，带预填的 `robotName` 参数。
+- **未实测**：扫码之后的 `SUCCESS` 响应与 `robot_name` 的真实返回、`welcome_message` 的实际发送、device code 的真实有效期、注册后的名称查询、HTTPS 模式的 begin，以及请求在途时被中断的取消。
