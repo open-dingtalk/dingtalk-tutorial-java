@@ -24,6 +24,8 @@ public class RegistrationClientTest {
             + "\"verification_uri\":\"https://example.invalid/verify\","
             + "\"verification_uri_complete\":\"https://example.invalid/verify?code=private-qr\",\"expires_in\":3600,\"interval\":1}";
     private static final String SUCCESS = "{\"errcode\":0,\"status\":\"SUCCESS\",\"client_id\":\"private-id\",\"client_secret\":\"private-secret\"}";
+    private static final String SUCCESS_IDENTITIES = "{\"errcode\":0,\"status\":\"SUCCESS\",\"client_id\":\"private-id\","
+            + "\"client_secret\":\"private-secret\",\"user_id\":\"private-user\",\"corp_id\":\"private-corp\"}";
     private static final QrCallback NO_QR = qr -> { };
 
     private static final class FakeClock implements Clock {
@@ -114,6 +116,60 @@ public class RegistrationClientTest {
         assertEquals(3600, f.qrs.get(0).expiresIn);
         assertEquals(1700003600000L, f.qrs.get(0).expiresAt);
         assertEquals(Arrays.asList(Status.SUCCESS), f.statuses);
+        assertNull(credentials.userId);
+        assertNull(credentials.corpId);
+    }
+
+    @Test public void successReturnsOptionalUserIdAndCorpIdWithoutDerivingThem() {
+        Credentials result = successWith(",\"user_id\":\"  staff-007  \",\"corp_id\":\"org-001\"").run();
+        assertEquals("  staff-007  ", result.userId);
+        assertEquals("org-001", result.corpId);
+        assertEquals("private-device", result.deviceCode);
+        assertEquals("private-id", result.clientId);
+    }
+
+    @Test public void missingNullOrBlankUserIdAndCorpIdStayNull() {
+        for (String fragment : Arrays.asList("", ",\"user_id\":null,\"corp_id\":null",
+                ",\"user_id\":\"\",\"corp_id\":\"\"", ",\"user_id\":\"  \",\"corp_id\":\"\\t\\r\\n\"")) {
+            Credentials result = successWith(fragment).run();
+            assertNull(fragment, result.userId);
+            assertNull(fragment, result.corpId);
+        }
+        assertEquals("staff-007", successWith(",\"user_id\":\"staff-007\"").run().userId);
+        assertNull(successWith(",\"user_id\":\"staff-007\"").run().corpId);
+        assertEquals("org-001", successWith(",\"corp_id\":\"org-001\"").run().corpId);
+        assertNull(successWith(",\"corp_id\":\"org-001\"").run().userId);
+    }
+
+    @Test public void nonStringUserIdAndCorpIdArePollProtocolErrors() {
+        for (String field : Arrays.asList("user_id", "corp_id")) {
+            for (String value : Arrays.asList("123", "true", "{}", "[]")) {
+                Fixture f = successWith(",\"" + field + "\":" + value);
+                RegistrationException e = fails(Code.PROTOCOL_ERROR, "poll", f::run);
+                assertTrue(f.statuses.isEmpty());
+                assertSafe(e);
+            }
+        }
+    }
+
+    @Test public void nonSuccessUserIdAndCorpIdAreIgnoredAndSuccessToStringStaysRedacted() {
+        Fixture f = new Fixture().reply(INIT).reply(BEGIN)
+                .reply("{\"errcode\":0,\"status\":\"WAITING\",\"user_id\":123,\"corp_id\":{}}")
+                .reply("{\"errcode\":0,\"status\":\"SCANNED\",\"user_id\":\"private-user\",\"corp_id\":\"private-corp\"}")
+                .reply(SUCCESS_IDENTITIES);
+        Credentials result = f.run();
+        assertEquals("private-user", result.userId);
+        assertEquals("private-corp", result.corpId);
+        assertEquals("Credentials[redacted]", result.toString());
+        assertFalse(result.toString().contains("private-user"));
+        assertFalse(result.toString().contains("private-corp"));
+        for (String terminal : Arrays.asList("FAIL", "EXPIRED")) {
+            Fixture g = new Fixture().reply(INIT).reply(BEGIN)
+                    .reply(state(terminal).replace("}", ",\"user_id\":\"private-user\",\"corp_id\":\"private-corp\"}"));
+            RegistrationException e = fails("FAIL".equals(terminal)
+                    ? Code.REGISTRATION_FAILED : Code.SESSION_EXPIRED, "poll", g::run);
+            assertSafe(e);
+        }
     }
 
     @Test public void httpsSuccessSourceAndStringIds() {
@@ -1021,6 +1077,127 @@ public class RegistrationClientTest {
             fails(Code.PROTOCOL_ERROR, "poll", () -> g.client().fetchRobotName(PRIVATE_CODE, g.token));
             assertEquals(1, g.paths.size());
         }
+    }
+
+    // ---- scope grant guidance: pure links and post-success callback ----------------------------
+
+    @Test public void scopeGrantLinkUsesExactUtf8FormEncodingAndOptionalSource() {
+        String base = "https://open-dev.dingtalk.com/page/scope";
+        assertEquals(base + "?clientId=app+id", RegistrationClient.buildScopeGrantLink("  app id  ", null));
+        assertEquals(base + "?clientId=%E5%BA%94%E7%94%A8%26A%3D1%23x%3Fy&source=",
+                RegistrationClient.buildScopeGrantLink("应用&A=1#x?y", ""));
+        assertEquals(base + "?clientId=app&source=%E4%B8%AD%E6%96%87+%26+%3D+%23+%3F+%F0%9F%98%80",
+                RegistrationClient.buildScopeGrantLink("app", "中文 & = # ? 😀"));
+        assertEquals(base + "?clientId=app&source=++", RegistrationClient.buildScopeGrantLink("app", "  "));
+        assertFalse(RegistrationClient.buildScopeGrantLink("app", "source").contains("scopes"));
+    }
+
+    @Test public void invalidScopeGrantClientIdIsSafeAndNeedsNoTransport() {
+        for (String clientId : new String[]{null, "", "  ", "\t\r\n"}) {
+            RegistrationException e = fails(Code.INVALID_OPTIONS, "validate",
+                    () -> RegistrationClient.buildScopeGrantLink(clientId, "private-source"));
+            assertSafe(e);
+        }
+    }
+
+    @Test public void optionsAddScopeCallbackWithoutChangingOldFormsOrOtherFields() {
+        ScopeGrantCallback callback = info -> { };
+        assertNull(new Options().onScopeGrantReady);
+        assertNull(new Options("s", "STREAM", null, 1, 1).onScopeGrantReady);
+        assertNull(new Options("s", "STREAM", null, 1, 1, "robot").onScopeGrantReady);
+        Options seven = new Options("s", "STREAM", null, 1, 1, "robot", "welcome");
+        assertNull(seven.onScopeGrantReady);
+        Options eight = new Options("s", "HTTPS", "https://example.invalid/cb", 2, 1, "robot", "welcome", callback);
+        assertSame(callback, eight.onScopeGrantReady);
+        Options copy = eight.withScopeGrantReady(null);
+        assertNull(copy.onScopeGrantReady);
+        assertEquals("robot", copy.robotName);
+        assertEquals("welcome", copy.welcomeMessage);
+        assertSame(callback, seven.withScopeGrantReady(callback).withRobotName("new").onScopeGrantReady);
+        assertSame(callback, seven.withScopeGrantReady(callback).withWelcomeMessage("new").onScopeGrantReady);
+        assertEquals("robot", seven.withScopeGrantReady(callback).robotName);
+        assertEquals("welcome", seven.withScopeGrantReady(callback).welcomeMessage);
+        assertFalse(eight.toString().contains("private"));
+    }
+
+    @Test public void scopeGrantCallbackRunsOnceAfterSuccessfulStatusWithReturnedClientAndExactSource() {
+        Fixture f = new Fixture().reply(INIT).reply(BEGIN)
+                .reply(SUCCESS.replace("private-id", " 中文 id&=#?😀"));
+        List<ScopeGrantInfo> infos = new ArrayList<>();
+        List<String> order = new ArrayList<>();
+        Options options = new Options("来源 &=#? 😀", null, null, 7200000, 15000, "robot", "welcome",
+                info -> { order.add("scope"); infos.add(info); });
+        f.client().registerApp(options, f.token, f.qrs::add, status -> { order.add(status.name()); f.statuses.add(status); });
+        assertEquals(Arrays.asList("SUCCESS", "scope"), order);
+        assertEquals(1, infos.size());
+        assertEquals(" 中文 id&=#?😀", infos.get(0).clientId);
+        assertEquals("来源 &=#? 😀", infos.get(0).source);
+        assertEquals("https://open-dev.dingtalk.com/page/scope?clientId=%E4%B8%AD%E6%96%87+id%26%3D%23%3F%F0%9F%98%80"
+                + "&source=%E6%9D%A5%E6%BA%90+%26%3D%23%3F+%F0%9F%98%80", infos.get(0).url);
+        assertFalse(infos.get(0).url.contains("private-secret"));
+        assertFalse(infos.get(0).url.contains("private-device"));
+        assertEquals(3, f.paths.size());
+    }
+
+    @Test public void scopeGrantCallbackOmitsSourceWhenRegistrationDidNotProvideOne() {
+        Fixture f = new Fixture().standard();
+        List<ScopeGrantInfo> infos = new ArrayList<>();
+        f.run(new Options().withScopeGrantReady(infos::add));
+        assertEquals(1, infos.size());
+        assertEquals("private-id", infos.get(0).clientId);
+        assertNull(infos.get(0).source);
+        assertEquals("https://open-dev.dingtalk.com/page/scope?clientId=private-id", infos.get(0).url);
+    }
+
+    @Test public void blankRegistrationSourceSuppressesScopeGrantCallback() {
+        for (String source : new String[]{"", "   ", "\t\r\n"}) {
+            Fixture f = new Fixture().standard();
+            List<ScopeGrantInfo> infos = new ArrayList<>();
+            Credentials result = f.run(new Options(source, null, null, 7200000, 15000).withScopeGrantReady(infos::add));
+            assertEquals("private-id", result.clientId);
+            assertEquals(source, f.bodies.get(0).get("source").textValue());
+            assertTrue(infos.isEmpty());
+            assertEquals(Arrays.asList(Status.SUCCESS), f.statuses);
+        }
+    }
+
+    @Test public void scopeGrantCallbackIsNeverCalledBeforeCompleteSuccess() {
+        List<ScopeGrantInfo> infos = new ArrayList<>();
+        Options options = new Options().withScopeGrantReady(infos::add);
+        for (String body : Arrays.asList(state("WAITING"), state("FAIL"), state("EXPIRED"),
+                SUCCESS.replace("private-secret", ""))) {
+            Fixture f = new Fixture().reply(INIT).reply(BEGIN).reply(body);
+            if (body.equals(state("WAITING"))) {
+                f.reply(SUCCESS);
+                f.run(options);
+                assertEquals(1, infos.size());
+            } else {
+                try { f.run(options); fail("Expected registration failure"); }
+                catch (RegistrationException expected) { }
+            }
+            assertEquals(body.equals(state("WAITING")) ? 1 : 0, infos.size());
+            infos.clear();
+        }
+        Fixture malformed = new Fixture().standard();
+        List<ScopeGrantInfo> beforeSuccess = new ArrayList<>();
+        malformed.client().registerApp(new Options().withScopeGrantReady(info -> {
+            beforeSuccess.add(info);
+            assertEquals(Arrays.asList(Status.SUCCESS), malformed.statuses);
+        }), malformed.token, NO_QR, malformed.statuses::add);
+        assertEquals(1, beforeSuccess.size());
+    }
+
+    @Test public void scopeGrantCallbackFailuresAreSanitizedAndCancellationAndBudgetRechecked() {
+        Fixture f = new Fixture().standard();
+        RegistrationException e = fails(Code.CALLBACK_ERROR, "callback", () -> f.run(
+                new Options().withScopeGrantReady(info -> { throw new AssertionError("private-secret " + info.url); })));
+        assertSafe(e);
+        assertEquals(Arrays.asList(Status.SUCCESS), f.statuses);
+        Fixture cancelled = new Fixture().standard();
+        fails(Code.ABORTED, "callback", () -> cancelled.run(new Options().withScopeGrantReady(info -> cancelled.token.cancel())));
+        Fixture expired = new Fixture().standard();
+        fails(Code.TIMEOUT, "callback", () -> expired.run(new Options(null, null, null, 2000, 15000)
+                .withScopeGrantReady(info -> expired.clock.advance(1000))));
     }
 
     private static void assertSafe(RegistrationException e) {

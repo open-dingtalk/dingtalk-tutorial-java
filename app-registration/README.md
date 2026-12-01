@@ -1,6 +1,8 @@
 # Java 扫码注册示例
 
-行为契约见随附 `CONTRACT.md` 的独立参考实现，Java 8+、Maven；不是已发布 SDK。运行时仅使用固定版本 Jackson 2.18.3，测试使用 JUnit 4.13.2。HTTP 使用 JDK `HttpURLConnection` / `HttpsURLConnection`，无阿里云 SDK、Channel 或 Stream 依赖。
+行为契约见仓库根目录 `CONTRACT.md` 的独立参考实现；不是已发布 SDK。运行环境为 **Java 8+ 和 Maven**，`mvn test` / `mvn -q compile exec:java` 会自动编译、执行测试或启动入口。注册实现的唯一运行时第三方依赖是固定版本 **Jackson Databind 2.18.3**（含其 Jackson 传递依赖），测试另使用 JUnit 4.13.2。HTTP 使用 JDK `HttpURLConnection` / `HttpsURLConnection`，无阿里云 SDK、Channel 或 Stream 依赖。
+
+Java 8+ 和 Jackson 2.18.3 仅是本示例的要求，**不是 Channel SDK 的版本要求**。接入消息通道时，应按所用 Channel SDK 仓库自身的兼容性说明另行选择 JDK、SDK 版本和依赖。
 
 ## 构建与离线演示
 
@@ -15,7 +17,7 @@ mvn -q compile exec:java -Dexec.args="--mock --robot-name 灵跃 --welcome-messa
 ```
 
 - 无参只显示帮助，不创建 HTTP transport，不打开浏览器，不访问生产。
-- `--mock` 使用内存 transport、单调 clock 和虚拟 wait，展示 WAITING → SCANNED → SUCCESS，无网络、无真实凭据、无真实应用；不打印模拟密钥或会话码（device code 也不打印）。注册完成后还会用返回的 device code 额外做一次只读 poll，演示 `fetchRobotName`：mock 返回「原名（已改名）」并像真实服务端一样再带一遍模拟凭据，输出时标注 mock、模拟值、非真实服务端返回。
+- `--mock` 使用内存 transport、单调 clock 和虚拟 wait，展示 WAITING → SCANNED → SUCCESS，无网络、无真实凭据、无真实应用；不打印模拟密钥或会话码（device code 也不打印）。成功后展示带固定模拟 `source` 的 scope 补充引导链接，并明确标注 mock、未打开、未授权。注册完成后还会用返回的 device code 额外做一次只读 poll，演示 `fetchRobotName`：mock 返回「原名（已改名）」并像真实服务端一样再带一遍模拟凭据，输出时标注 mock、模拟值、非真实服务端返回。
 - `--robot-name <名称>` 对 `--mock` 和 `--run` 都可用，可放在任意位置（它后面紧跟的一个参数就是名称）。`--mock` 的模拟服务端会把请求的名称当作已发布名称在 SUCCESS 里返回，未提供时返回固定的「MOCK 机器人」；完成时打印 `Robot name (mock): …`。`exec.args` 按空白切分参数，名称含空格或引号时请直接用 `java -cp` 运行或在嵌入调用里传入。
 - `--welcome-message <文案>` 同样对 `--mock` 和 `--run` 都可用、位置任意、解析方式与 `--robot-name` 一致。`--mock` 会打印 mock 服务端在 begin 请求里收到的文案（已 trim），标注 mock。
 - 测试全部离线。原生 HTTP 测试注入假 `HttpURLConnection`，连本地服务器也不启动；`--run` 路径只测试参数解析，不执行注册。
@@ -26,6 +28,19 @@ mvn -q compile exec:java -Dexec.args="--mock --robot-name 灵跃 --welcome-messa
 ```sh
 JAVA_HOME="$(/usr/libexec/java_home -v 1.8)" mvn clean test
 ```
+
+## 运行期消息与卡片回调
+
+注册只交付凭据，不启动消息通道，也不会自动配置回调。若宿主自行接入 Channel SDK，按所用 SDK 的接入方式处理下列运行期 topic：
+
+| topic | 用途 |
+| --- | --- |
+| `/v1.0/im/bot/messages/get` | 接收机器人消息 |
+| `/v1.0/card/instances/callback` | 接收互动卡片回调 |
+
+订阅卡片回调时，在事件订阅中选择 **`OnCardAction`**，并按平台要求完成回调地址/连接的配置与验证；只写消费代码不等于已经订阅成功。`OnCardAction` 只表示卡片操作事件，不能替代机器人消息 topic。
+
+这里仅列出上述两项运行期接入信息，**不宣称注册会自动配置 reaction、入退群、文档评论等其他事件或完整订阅模板**；需要这些能力时，按相应产品文档单独接入。
 
 ## 显式线上入口（本次未执行）
 
@@ -44,6 +59,8 @@ mvn -q compile exec:java -Dexec.args="--run --robot-name 灵跃 --welcome-messag
 `--robot-name` 只是在授权页上**预填**机器人名称，扫码的用户可以在页面上修改；完成后示例打印服务端在 SUCCESS 里返回的生效名称（`Robot name (effective, returned by the server): …`），服务端没有返回时提示未返回，而不是拿请求的名称顶替。机器人名称不是密钥，但它不是固定文案：终端或日志采集工具会看到它。
 
 `--welcome-message <文案>` 设置自定义欢迎语。带它运行 `--run` 时会先提示：注册成功并发布（或审批通过）后，平台会让新机器人把这段文案发给创建人，发送失败不影响注册结果。`--run` 不会自动发起「再次 poll 查询当前名称」的额外请求，代码里留有注释说明宿主如何调用 `fetchRobotName`。
+
+`--run` 成功后会展示一条 scope 补充引导链接，仅供操作者手动打开；示例不会自动访问、打开页面或授权。链接不含 App Secret、device code 或 scope 清单。
 
 Ctrl-C / JVM 正常退出钩子会设置取消标志，但不保证进程被强制终止时仍能执行清理。
 
@@ -67,14 +84,36 @@ RegistrationClient.Credentials result = new RegistrationClient().registerApp(
         status -> {
             // 可选的短同步状态通知，不包含凭据、会话码或原始失败说明。
         });
-// result.clientId / clientSecret / agentId / robotCode / unifiedAppId / mode / robotName / deviceCode
+// result.clientId / clientSecret / agentId / robotCode / unifiedAppId / mode / robotName
+// result.userId / corpId / deviceCode
+// userId 是服务端返回的完成授权用户 staffId，corpId 是应用所属组织 corpId；
+// 两者均可为 null，不从 device code 或其他字段推导，也不能替代权限页的操作者身份校验。
 // deviceCode 是会话敏感信息：不要打印、记录或透传。
 // 不要打印 result 的密钥字段，不要自动连接消息通道。
 ```
 
 上面的空二维码回调只是集成位置示意，生产使用前必须接入真正的人机展示界面。二维码回调必需且只调用一次；状态回调可为 null，连续重复状态不重复通知，允许 SELECTING → CREATING 等切换。
 
-`Options()` 默认 STREAM、无 source、无 outgoing URL、总超时两小时、单请求超时 15 秒、不提供机器人名称和欢迎语。mode 为 null 也视为 STREAM，仅接受大写 STREAM / HTTPS。HTTPS 必须有合法 HTTPS outgoing URL，且 URL 无用户名密码；STREAM 禁止 outgoing URL。source 仅在非 null 时发送。原来的无参、5 参、6 参构造器签名、行为不变（新增的 `welcomeMessage` 为 null）；`withRobotName` 与 `withWelcomeMessage` 都返回其余字段（包括另一个可选项）相同的新 `Options`。
+`Options()` 默认 STREAM、无 source、无 outgoing URL、总超时两小时、单请求超时 15 秒、不提供机器人名称、欢迎语或 scope 回调。mode 为 null 也视为 STREAM，仅接受大写 STREAM / HTTPS。HTTPS 必须有合法 HTTPS outgoing URL，且 URL 无用户名密码；STREAM 禁止 outgoing URL。source 仅在非 null 时发送。原来的无参、5 参、6 参、7 参构造器签名、行为不变（新增的 `onScopeGrantReady` 为 null）；`withRobotName`、`withWelcomeMessage` 与 `withScopeGrantReady` 都返回其余字段相同的新 `Options`。另有末尾追加 `ScopeGrantCallback` 的 8 参构造器。
+
+### Scope 权限补充引导（可选）
+
+仅适用于**企业内部应用**。操作者必须登录应用所属企业，并具有该应用的管理员、所有者（owner）或协作者权限。页面只用于补充已有应用的权限，不是注册授权，也不会由本示例自动打开。
+
+```java
+String url = RegistrationClient.buildScopeGrantLink("  existing-client-id  ", "my-integration");
+// https://open-dev.dingtalk.com/page/scope?clientId=existing-client-id&source=my-integration
+RegistrationClient.Options withGuidance = options.withScopeGrantReady(scope -> {
+    // scope.clientId、scope.source、scope.url；在可信 UI 中给操作者手动打开。
+    // 这里没有 clientSecret、deviceCode，也没有任何 scopes 参数。
+});
+```
+
+`buildScopeGrantLink(clientId, source)` 固定以 `https://open-dev.dingtalk.com/page/scope` 为页面地址，只含 `clientId` 和可选 `source`。clientId 为 null 或 trim 后空白时抛 `INVALID_OPTIONS`、stage=validate，且没有任何请求；非空 clientId 先 trim。两个参数都用 `URLEncoder.encode(value, "UTF-8")` 做标准 query/form 编码（空格为 `+`）。source 为 null 时省略；非 null 时原样编码，空串会生成 `source=`。函数是纯字符串构造，无网络、无自动授权。
+
+注册时通过 8 参构造器或 `withScopeGrantReady` 设置 `onScopeGrantReady`。仅在 SUCCESS 完整结果校验完成、原状态回调成功之后同步调用一次；`ScopeGrantInfo` 的 `clientId` 使用服务端返回值，`source` 使用原注册 source（非空白时），`url` 由上述函数构造。注册 source 为 null 时，`source` 为 null、链接省略该参数；注册 source 为纯空白时不触发该回调，避免生成误导性链接。回调抛出任何 `Throwable` 都转成 `CALLBACK_ERROR`，不返回注册结果；回调后再次检查取消与预算。未提供回调时默认注册行为完全不变。
+
+URL **不传 scope 清单**。缺少哪些权限由平台页面根据平台默认权限集、已授权权限和在途申请实时计算；默认权限集、免审/需审范围及审批流程均由平台处理，本地不穷举或推断。该回调表示「引导入口已就绪」，不表示权限已经补充完成。宿主也可对任意已有企业内部应用直接调用链接构造函数，无需重新注册。
 
 ### 机器人名称（可选）
 
@@ -135,6 +174,8 @@ SUCCESS 校验 client_id、client_secret、mode 和可选字符串 ID 后才通�
 
 SUCCESS 响应可带 `robot_name`（snake_case）：已发布的、实际生效的机器人名称，读取到 `result.robotName` 并按服务端原样返回（不再 trim）。以它为准，**不要用请求的 defaultRobotName 推导生效名称**。键缺失、JSON null 或纯空白时 `result.robotName` 为 null——旧会话、依赖失败、机器人下线等都可能如此，调用方必须允许 null；存在但不是字符串（数字/布尔/对象/数组）报 PROTOCOL_ERROR、stage=poll，与可选 ID 的校验口径一致。非 SUCCESS 状态绝不返回它，非 SUCCESS 响应里即使出现也一律忽略；响应里的其他未知字段同样忽略。
 
+SUCCESS 响应还可带 `user_id` / `corp_id`，分别读取到 `result.userId` / `result.corpId`：前者是完成授权操作的用户 staffId，后者是应用所属组织 corpId。非空字符串原样保留，键缺失、JSON null 或纯空白为 null；存在但为数字、布尔、对象或数组时报 PROTOCOL_ERROR、stage=poll。它们只来自 SUCCESS 响应，非 SUCCESS 一律忽略，不从 device code 或其他字段推导；可用于定位用户和组织，但不能替代权限页的操作者身份校验。默认 `toString()` 对 Credentials 整体脱敏，不会输出这些字段。
+
 ## 时间、取消与不重试
 
 - 内部采用单调毫秒 clock，墙钟只生成展示用 Unix 毫秒 `expiresAt`。二维码 `expiresIn` 向下取整，可能为 0，且取总预算和设备 TTL 中较早的截止时间。展示时间不是服务端到期时间的权威承诺。
@@ -156,11 +197,11 @@ SUCCESS 响应可带 `robot_name`（snake_case）：已发布的、实际生效�
 
 ## 安全错误与可测试接口
 
-`RegistrationException` 包含枚举 `code`、安全 `stage`（validate/init/begin/poll/callback），可选数值 `httpStatus` / `serverCode`。消息只有固定分类与阶段，不包含底层异常 cause、suppressed exceptions、请求/响应、URL、errmsg、fail_reason、secret、device code、欢迎语或机器人名称。Credentials、QrInfo、Options、Response 默认 `toString()` 脱敏；`robotName` 不是密钥，但同样不出现在 `toString()` 里（Credentials 仍是整体的 `Credentials[redacted]`，`deviceCode` 与密钥一同被遮盖）。显式读取字段或自行交给序列化/日志工具仍可能泄露，调用方必须妥善处理。
+`RegistrationException` 包含枚举 `code`、安全 `stage`（validate/init/begin/poll/callback），可选数值 `httpStatus` / `serverCode`。消息只有固定分类与阶段，不包含底层异常 cause、suppressed exceptions、请求/响应、URL、errmsg、fail_reason、secret、device code、欢迎语或机器人名称。Credentials、QrInfo、ScopeGrantInfo、Options、Response 默认 `toString()` 脱敏；`robotName` 不是密钥，但同样不出现在 `toString()` 里（Credentials 仍是整体的 `Credentials[redacted]`，`deviceCode` 与密钥一同被遮盖）。显式读取字段或自行交给序列化/日志工具仍可能泄露，调用方必须妥善处理。
 
 完整错误分类：INVALID_OPTIONS、ABORTED、TIMEOUT、REQUEST_TIMEOUT、INIT_OUTCOME_UNKNOWN、BEGIN_OUTCOME_UNKNOWN、TRANSPORT_ERROR、HTTP_ERROR、API_ERROR、PROTOCOL_ERROR、CALLBACK_ERROR、REGISTRATION_FAILED、SESSION_EXPIRED。
 
-通过 `RegistrationClient(Transport, Clock, Waiter)` 注入离线环境。transport 应只执行一次请求，且必须遵守 `CallContext.check()` / `deadlineMillis` / `remainingMillis()` 约定，不能重试或重定向；waiter 同样必须遵守取消和截止时间。客户端不替强制阻塞且不合作的自定义 transport/waiter 开启额外抢占线程。测试覆盖参数与两种模式、所有状态和终态、重复及回退切换、回调错误/预算、nonce/device TTL、总超时/请求超时/取消、协议错误/errcode=false、无重试、凭据与错误脱敏、原生连接禁重定向/响应体上限和阻塞 I/O 控制，以及机器人名称：`settings` JSON 字符串的线上字节与往返（引号、反斜杠、换行、emoji、`<>&`）、64/65 个 code unit 与 32/33 个 emoji 的长度边界、空值不发送、`robot_name` 的缺失/null/空白/类型错误、非 SUCCESS 响应中忽略、名称不进入 `toString()` 或错误，CLI `--robot-name` 的解析与 mock 输出；欢迎语：顶层 `welcome_message` 的线上字节与往返、与 `robotName` 同时提供互不干扰、不进 `settings`、499/500 个码点与 499/500 个 emoji（998/1000 个 UTF-16 单元）的长度边界、空值不发送、begin 报 errcode 时仍为 API_ERROR 且不重试、文案不进 `toString()` 或错误；`fetchRobotName`：恰好一次 poll 且请求体只有 device code、没有 init/begin/等待/重试、返回当前名称且丢弃重复凭据、名称缺失/null/空白为 null、非字符串为 PROTOCOL_ERROR、FAIL/EXPIRED 为 SESSION_EXPIRED、中间态与未知状态为 PROTOCOL_ERROR、HTTP/errcode/JSON 校验与 poll 阶段一致、网络失败/请求超时/取消的分类、参数与预取消零请求、`deviceCode` 进入结果但被 `toString()` 脱敏；CLI `--welcome-message` 的解析、`--run` 提示与 mock 输出（含改名后的名称，且不含任何密钥或 device code）。
+通过 `RegistrationClient(Transport, Clock, Waiter)` 注入离线环境。transport 应只执行一次请求，且必须遵守 `CallContext.check()` / `deadlineMillis` / `remainingMillis()` 约定，不能重试或重定向；waiter 同样必须遵守取消和截止时间。客户端不替强制阻塞且不合作的自定义 transport/waiter 开启额外抢占线程。测试覆盖参数与两种模式、所有状态和终态、重复及回退切换、回调错误/预算、nonce/device TTL、总超时/请求超时/取消、协议错误/errcode=false、无重试、凭据与错误脱敏、原生连接禁重定向/响应体上限和阻塞 I/O 控制，以及机器人名称：`settings` JSON 字符串的线上字节与往返（引号、反斜杠、换行、emoji、`<>&`）、64/65 个 code unit 与 32/33 个 emoji 的长度边界、空值不发送、`robot_name` 的缺失/null/空白/类型错误、非 SUCCESS 响应中忽略、名称不进入 `toString()` 或错误，CLI `--robot-name` 的解析与 mock 输出；欢迎语：顶层 `welcome_message` 的线上字节与往返、与 `robotName` 同时提供互不干扰、不进 `settings`、499/500 个码点与 499/500 个 emoji（998/1000 个 UTF-16 单元）的长度边界、空值不发送、begin 报 errcode 时仍为 API_ERROR 且不重试、文案不进 `toString()` 或错误；`fetchRobotName`：恰好一次 poll 且请求体只有 device code、没有 init/begin/等待/重试、返回当前名称且丢弃重复凭据、名称缺失/null/空白为 null、非字符串为 PROTOCOL_ERROR、FAIL/EXPIRED 为 SESSION_EXPIRED、中间态与未知状态为 PROTOCOL_ERROR、HTTP/errcode/JSON 校验与 poll 阶段一致、网络失败/请求超时/取消的分类、参数与预取消零请求、`deviceCode` 进入结果但被 `toString()` 脱敏；CLI `--welcome-message` 的解析、`--run` 提示与 mock 输出（含改名后的名称，且不含任何密钥或 device code）；scope 引导链接的 UTF-8 精确编码、可选/空 source、非法 clientId、成功后回调一次与时序、空白 source 处理、回调异常及取消/预算、CLI 安全输出。
 
 ## 验证范围
 

@@ -75,7 +75,9 @@ public final class Example {
         try {
             RegistrationClient.Credentials credentials = new RegistrationClient().registerApp(
                     new RegistrationClient.Options(null, command.mode, command.outgoingUrl, 7200000, 15000,
-                            command.robotName, command.welcomeMessage),
+                            command.robotName, command.welcomeMessage, scope -> {
+                        System.out.println("Scope grant guidance (manual only; not opened or authorized): " + scope.url);
+                    }),
                     token, qr -> {
                         // Intentional display to the current user, not telemetry.
                         // In a hosted app replace this with a private UI.
@@ -166,7 +168,10 @@ public final class Example {
         RegistrationClient.Credentials credentials;
         try {
             credentials = client.registerApp(
-                    new RegistrationClient.Options().withRobotName(robotName).withWelcomeMessage(welcomeMessage), token,
+                    new RegistrationClient.Options("mock-source", null, null, 7200000, 15000)
+                            .withRobotName(robotName).withWelcomeMessage(welcomeMessage)
+                            .withScopeGrantReady(scope -> System.out.println(
+                                    "Scope grant guidance (mock; not opened or authorized): " + scope.url)), token,
                     qr -> System.out.println("Mock QR ready (offline; no browser or HTTP)."),
                     status -> System.out.println("Status: " + status.name()));
         } catch (RegistrationClient.RegistrationException e) {

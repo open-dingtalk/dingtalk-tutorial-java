@@ -8,11 +8,14 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.net.URI;
+import java.net.URLEncoder;
+import java.io.UnsupportedEncodingException;
 import java.util.concurrent.TimeUnit;
 
 /** Blocking registration flow. Instances are reusable; each call owns its own session. */
 public final class RegistrationClient {
     public static final String ORIGIN = "https://oapi.dingtalk.com";
+    public static final String SCOPE_GRANT_PAGE = "https://open-dev.dingtalk.com/page/scope";
     public static final int MAX_RESPONSE_BYTES = 1024 * 1024;
     /** Maximum length of {@link Options#robotName} after trimming, in UTF-16 code units. */
     public static final int MAX_ROBOT_NAME_LENGTH = 64;
@@ -51,6 +54,8 @@ public final class RegistrationClient {
 
     public interface QrCallback { void onQr(QrInfo qr); }
     public interface StatusCallback { void onStatus(Status status); }
+    /** A short synchronous post-success notification; it never grants scopes or opens a browser. */
+    public interface ScopeGrantCallback { void onScopeGrantReady(ScopeGrantInfo info); }
     public interface Clock {
         long monotonicMillis();
         long unixMillis();
@@ -87,6 +92,8 @@ public final class RegistrationClient {
          * INVALID_OPTIONS before any request. Independent of {@link #robotName}; both may be given.
          */
         public final String welcomeMessage;
+        /** Optional post-success scope guidance callback; null preserves the previous registration behavior. */
+        public final ScopeGrantCallback onScopeGrantReady;
 
         public Options() { this(null, "STREAM", null, TimeUnit.HOURS.toMillis(2), 15000); }
         public Options(String source, String mode, String outgoingUrl,
@@ -99,6 +106,11 @@ public final class RegistrationClient {
         }
         public Options(String source, String mode, String outgoingUrl, long totalTimeoutMillis, long requestTimeoutMillis,
                        String robotName, String welcomeMessage) {
+            this(source, mode, outgoingUrl, totalTimeoutMillis, requestTimeoutMillis, robotName, welcomeMessage, null);
+        }
+        /** Adds optional scope guidance after success while preserving robotName and welcomeMessage. */
+        public Options(String source, String mode, String outgoingUrl, long totalTimeoutMillis, long requestTimeoutMillis,
+                       String robotName, String welcomeMessage, ScopeGrantCallback onScopeGrantReady) {
             this.source = source;
             this.mode = mode;
             this.outgoingUrl = outgoingUrl;
@@ -106,14 +118,22 @@ public final class RegistrationClient {
             this.requestTimeoutMillis = requestTimeoutMillis;
             this.robotName = robotName;
             this.welcomeMessage = welcomeMessage;
+            this.onScopeGrantReady = onScopeGrantReady;
         }
-        /** Copy of these options with another robot name; null means not provided. Keeps the welcome message. */
+        /** Copy of these options with another robot name; null means not provided. Keeps all other options. */
         public Options withRobotName(String robotName) {
-            return new Options(source, mode, outgoingUrl, totalTimeoutMillis, requestTimeoutMillis, robotName, welcomeMessage);
+            return new Options(source, mode, outgoingUrl, totalTimeoutMillis, requestTimeoutMillis, robotName, welcomeMessage,
+                    onScopeGrantReady);
         }
-        /** Copy of these options with another welcome message; null means not provided. Keeps the robot name. */
+        /** Copy of these options with another welcome message; null means not provided. Keeps all other options. */
         public Options withWelcomeMessage(String welcomeMessage) {
-            return new Options(source, mode, outgoingUrl, totalTimeoutMillis, requestTimeoutMillis, robotName, welcomeMessage);
+            return new Options(source, mode, outgoingUrl, totalTimeoutMillis, requestTimeoutMillis, robotName, welcomeMessage,
+                    onScopeGrantReady);
+        }
+        /** Copy with a scope guidance callback; null disables it and leaves all other options unchanged. */
+        public Options withScopeGrantReady(ScopeGrantCallback callback) {
+            return new Options(source, mode, outgoingUrl, totalTimeoutMillis, requestTimeoutMillis, robotName, welcomeMessage,
+                    callback);
         }
         @Override public String toString() { return "Options[redacted]"; }
     }
@@ -134,6 +154,19 @@ public final class RegistrationClient {
         @Override public String toString() { return "QrInfo[redacted]"; }
     }
 
+    /** Scope-page location only: no secret, device code, scope list, or operator identity. */
+    public static final class ScopeGrantInfo {
+        public final String clientId;
+        public final String source;
+        public final String url;
+        private ScopeGrantInfo(String clientId, String source, String url) {
+            this.clientId = clientId;
+            this.source = source;
+            this.url = url;
+        }
+        @Override public String toString() { return "ScopeGrantInfo[redacted]"; }
+    }
+
     public static final class Credentials {
         public final String clientId;
         public final String clientSecret;
@@ -146,6 +179,10 @@ public final class RegistrationClient {
          * response did not carry it. It is not derived from the requested defaultRobotName.
          */
         public final String robotName;
+        /** Staff ID of the user who completed authorization; null when absent, JSON null, or blank. */
+        public final String userId;
+        /** Corp ID of the organization that owns the application; null when absent, JSON null, or blank. */
+        public final String corpId;
         /**
          * Device code of the finished session; always present. It is session-sensitive like the secrets (see
          * {@link RegistrationClient#fetchRobotName}): never print or log it. The default toString() redacts it
@@ -153,7 +190,8 @@ public final class RegistrationClient {
          */
         public final String deviceCode;
         private Credentials(String clientId, String clientSecret, String agentId, String robotCode,
-                            String unifiedAppId, String mode, String robotName, String deviceCode) {
+                            String unifiedAppId, String mode, String robotName, String userId, String corpId,
+                            String deviceCode) {
             this.clientId = clientId;
             this.clientSecret = clientSecret;
             this.agentId = agentId;
@@ -161,6 +199,8 @@ public final class RegistrationClient {
             this.unifiedAppId = unifiedAppId;
             this.mode = mode;
             this.robotName = robotName;
+            this.userId = userId;
+            this.corpId = corpId;
             this.deviceCode = deviceCode;
         }
         @Override public String toString() { return "Credentials[redacted]"; }
@@ -230,6 +270,22 @@ public final class RegistrationClient {
         this.waiter = waiter;
     }
 
+    /**
+     * Build a scope supplement page link for an existing internal enterprise application. This performs no I/O,
+     * opens no browser and grants no permission. The platform page computes missing scopes and handles approval.
+     * A null source is omitted; any non-null source is preserved exactly, including the empty string.
+     */
+    public static String buildScopeGrantLink(String clientId, String source) {
+        if (clientId == null || clientId.trim().isEmpty()) throw error(Code.INVALID_OPTIONS, "validate");
+        String url = SCOPE_GRANT_PAGE + "?clientId=" + query(clientId.trim());
+        return source == null ? url : url + "&source=" + query(source);
+    }
+
+    private static String query(String value) {
+        try { return URLEncoder.encode(value, "UTF-8"); }
+        catch (UnsupportedEncodingException impossible) { throw new AssertionError(impossible); }
+    }
+
     public Credentials registerApp(Options options, CancelToken token, QrCallback onQr, StatusCallback onStatus) {
         validate(options, token, onQr);
         String mode = options.mode == null ? "STREAM" : options.mode;
@@ -290,7 +346,17 @@ public final class RegistrationClient {
             }
             lastStatus = status;
             pollContext.check();
-            if (status == Status.SUCCESS) return credentials;
+            if (status == Status.SUCCESS) {
+                String source = options.source != null && !options.source.trim().isEmpty() ? options.source : null;
+                if (options.onScopeGrantReady != null && (options.source == null || source != null)) {
+                    ScopeGrantInfo info = new ScopeGrantInfo(credentials.clientId, source,
+                            buildScopeGrantLink(credentials.clientId, source));
+                    try { options.onScopeGrantReady.onScopeGrantReady(info); }
+                    catch (Throwable ignored) { throw error(Code.CALLBACK_ERROR, "callback"); }
+                    callbackContext.check();
+                }
+                return credentials;
+            }
             if (status == Status.FAIL) throw error(Code.REGISTRATION_FAILED, "poll");
             if (status == Status.EXPIRED) throw error(Code.SESSION_EXPIRED, "poll");
         }
@@ -409,7 +475,15 @@ public final class RegistrationClient {
         if (!requestedMode.equals(returnedMode)) throw error(Code.PROTOCOL_ERROR, "poll");
         return new Credentials(requiredString(root, "client_id", "poll"), requiredString(root, "client_secret", "poll"),
                 optionalString(root, "agent_id", "poll"), optionalString(root, "robot_code", "poll"),
-                optionalString(root, "unified_app_id", "poll"), returnedMode, returnedRobotName(root), deviceCode);
+                optionalString(root, "unified_app_id", "poll"), returnedMode, returnedRobotName(root),
+                optionalNonBlankString(root, "user_id"), optionalNonBlankString(root, "corp_id"), deviceCode);
+    }
+    /** Optional identity from the server, never derived from the session code or any other field. */
+    private static String optionalNonBlankString(JsonNode root, String name) {
+        JsonNode value = root.get(name);
+        if (value == null || value.isNull()) return null;
+        String text = optionalString(root, name, "poll");
+        return text.trim().isEmpty() ? null : text;
     }
     /**
      * Robot name reported on SUCCESS, returned as is. Absent, JSON null or blank means null;

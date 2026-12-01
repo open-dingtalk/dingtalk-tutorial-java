@@ -8,10 +8,12 @@ import java.io.PrintStream;
 import static org.junit.Assert.*;
 
 public class ExampleTest {
-    private static final String[] SECRETS = {"mock-secret", "mock-id", "mock-nonce", "mock-device", "mock-user",
-            "mock-agent", "mock-robot-code", "mock-app", "https://"};
+    private static final String[] SECRETS = {"mock-secret", "mock-nonce", "mock-device", "mock-user",
+            "mock-agent", "mock-robot-code", "mock-app", "verification_uri", "example.invalid"};
     private static final String WELCOME_LINE =
             "Welcome message (mock; as the mock server received it in the begin request): ";
+    private static final String SCOPE_LINE = "Scope grant guidance (mock; not opened or authorized): "
+            + "https://open-dev.dingtalk.com/page/scope?clientId=mock-id&source=mock-source";
     private static final String RENAMED_LINE =
             "Robot name now (mock; from an extra read-only poll, simulated and not returned by a real server): ";
 
@@ -62,9 +64,18 @@ public class ExampleTest {
         assertTrue(text.contains("Status: SUCCESS"));
         assertTrue(text.contains("Registration completed (mock)"));
         assertTrue(text.contains("Robot name (mock): MOCK 机器人"));
-        // The extra read-only poll is part of every mock run; without --welcome-message there is nothing to show for it.
+        assertTrue(text.contains(SCOPE_LINE));
+        assertTrue(text.contains("not opened or authorized"));
         assertTrue(text.contains(RENAMED_LINE + "MOCK 机器人（已改名）\n"));
         assertFalse(text.contains("Welcome message"));
+        assertNoSecrets(text);
+    }
+
+    @Test public void mockWithRobotNameAndWelcomeMessagePrintsScopeGuidanceWithoutLeakingSecrets() throws Exception {
+        String text = output("--mock", "--robot-name", "灵跃", "--welcome-message", "你好");
+        assertTrue(text.contains(SCOPE_LINE));
+        assertTrue(text.contains("Welcome message (mock"));
+        assertTrue(text.contains("Robot name (mock): 灵跃"));
         assertNoSecrets(text);
     }
 
